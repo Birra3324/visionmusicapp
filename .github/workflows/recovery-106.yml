@@ -1,0 +1,84 @@
+name: Private recovery of two build 106 recordings
+on:
+  push:
+    branches: [recovery/audio-106-5c841adc]
+permissions: {}
+jobs:
+  encrypted-transfer:
+    if: github.repository == 'Birra3324/visionmusicapp' && github.actor == 'Birra3324'
+    runs-on: macos-15
+    timeout-minutes: 10
+    environment:
+      name: app-store
+      deployment: false
+    steps:
+      - name: Fetch the original ciphertext and compile the reviewed transfer
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          curl -fLsS --retry 3 https://raw.githubusercontent.com/Birra3324/visionmusicapp/e392fdcd43f11639342578204b51c6ceef11e6a5/release/secure_audio.enc -o secure_audio.enc
+          cat > transfer.swift <<'SWIFT'
+          import Foundation
+          import CryptoKit
+
+          struct Track: Codable { let name: String; let sha256: String; let content: Data }
+          struct Payload: Codable { let version: Int; let tracks: [Track] }
+          let sourceHash = "dc56d3adf586bb69a2d4747a240c0fb664aefa52b337389baef823353dbfb815"
+          let context = Data(("Vision Music build 106 transfer " + sourceHash).utf8)
+          let selected: Set<String> = ["qondaala.m4a", "shilimii.m4a"]
+          func hash(_ data: Data) -> String {
+              SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+          }
+          func check(_ payload: Payload, _ names: Set<String>) throws {
+              guard payload.version == 1, payload.tracks.count == names.count,
+                    Set(payload.tracks.map(\.name)) == names,
+                    payload.tracks.allSatisfy({ !$0.content.isEmpty && hash($0.content) == $0.sha256 })
+              else { throw Failure.invalid }
+          }
+          enum Failure: Error { case invalid }
+          func derive(_ shared: SharedSecret, _ sender: Data, _ recipient: Data) -> SymmetricKey {
+              shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: context,
+                  sharedInfo: sender + recipient, outputByteCount: 32)
+          }
+          do {
+              let file = try Data(contentsOf: URL(fileURLWithPath: "secure_audio.enc"))
+              guard hash(file) == sourceHash,
+                    let value = ProcessInfo.processInfo.environment["VISION_AUDIO_KEY"],
+                    let raw = Data(base64Encoded: value), raw.count == 32 else { throw Failure.invalid }
+              let original = try AES.GCM.SealedBox(combined: file)
+              let clear = try AES.GCM.open(original, using: SymmetricKey(data: raw))
+              let payload = try JSONDecoder().decode(Payload.self, from: clear)
+              try check(payload, selected.union(["gumgume.mp3"]))
+              let two = Payload(version: 1, tracks: payload.tracks.filter { selected.contains($0.name) })
+              let recipient = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: Data(base64Encoded: "CgErGQgp2meEMxaS9OaNAfAZb+Iz4cIF1dap4DeblmE=")!)
+              let sender = Curve25519.KeyAgreement.PrivateKey()
+              let shared = try sender.sharedSecretFromKeyAgreement(with: recipient)
+              let pub = sender.publicKey.rawRepresentation
+              let transferKey = derive(shared, pub, recipient.rawRepresentation)
+              guard let encrypted = try AES.GCM.seal(JSONEncoder().encode(two), using: transferKey,
+                                                      authenticating: context).combined else { throw Failure.invalid }
+              try (pub + encrypted).write(to: URL(fileURLWithPath: "transfer.bin"), options: .withoutOverwriting)
+          } catch {
+              print("Build 106 authentication or encrypted transfer failed.")
+              exit(1)
+          }
+          SWIFT
+          xcrun swiftc -O transfer.swift -o transfer
+      - name: Authenticate the archive and encrypt only Qondaala and Shilimii in memory
+        env:
+          VISION_AUDIO_KEY: ${{ secrets.VISION_AUDIO_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          ./transfer
+      - name: Save encrypted transfer for one day
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: encrypted-build-106
+          path: transfer.bin
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
