@@ -45,6 +45,8 @@
 	<string>Vision Music uses the microphone only when you ask it to identify a song playing near you.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Vision Music does not read your photo library. A software library in the app can reference it, so iOS asks for this text.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Vision Music does not use your location. A software library in the app can reference it, so iOS asks for this text.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Vision Music does not use your location. A software library in the app can reference it, so iOS asks for this text.</string>
 	<key>UIApplicationSceneManifest</key>
